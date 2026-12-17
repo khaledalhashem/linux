@@ -1,7 +1,7 @@
 #!/bin/bash
 
-touch .bashrc
-tee .bashrc <<EOF
+touch .bash_aliases
+tee .bash_aliases <<EOF
 
 # .bashrc
 

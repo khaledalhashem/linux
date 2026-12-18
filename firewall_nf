@@ -1,0 +1,107 @@
+#!/usr/sbin/nft -f
+
+# Flush existing ruleset atomically
+flush ruleset
+
+table inet filter {
+    # Dynamic set for SSH brute-force rate limiting (tracks IPv4 & IPv6)
+    set ssh_ratelimit_v4 {
+        type ipv4_addr
+        flags dynamic, timeout
+        timeout 1m
+    }
+    set ssh_ratelimit_v6 {
+        type ipv6_addr
+        flags dynamic, timeout
+        timeout 1m
+    }
+
+    # Optional: Set for banned SPAM IP addresses (uncomment and add IPs)
+    # set banned_ips {
+    #     type ipv4_addr
+    #     flags interval
+    #     elements = { 192.0.2.1, 198.51.100.0/24 }
+    # }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # 1. Allow localhost (loopback) traffic - essential for internal system processes
+        iifname "lo" accept
+
+        # 2. Drop invalid packets early
+        ct state invalid drop
+
+        # 3. Accept established and related connections
+        ct state established,related accept
+
+        # 4. Drop banned IPs (uncomment if using the banned_ips set above)
+        # ip saddr @banned_ips drop
+
+        # 5. Allow ICMP (Ping) & essential IPv6 Neighbor Discovery
+        ip protocol icmp icmp type echo-request accept
+        ip6 nexthdr ipv6-icmp icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+
+        # 6. Trusted IP / Subnet / MAC whitelists (uncomment as needed)
+        # ip saddr 192.168.0.4 accept
+        # ip saddr 192.168.0.0/24 accept
+        # ip saddr 192.168.0.4 ether saddr 00:50:8D:FD:E6:32 accept
+
+        # 7. SSH (Port 22) with Rate Limiting (Max 3 new connections per minute per IP)
+        # Note: Replaces your old 'recent' module rules (and port 28 if still used: tcp dport { 22, 28 })
+        tcp dport { 22, 2222 } ct state new add @ssh_ratelimit_v4 { ip saddr limit rate over 3/minute } drop
+        tcp dport { 22, 2222 } ct state new add @ssh_ratelimit_v6 { ip6 saddr limit rate over 3/minute } drop
+        tcp dport { 22, 2222 } accept
+
+        # 8. Active Web Services (HTTP & HTTPS)
+        tcp dport { 80, 443 } accept
+
+        # --- Optional / Commented Services from your legacy script ---
+        
+        # SQUID & SQUID-HTTPS
+        # tcp dport { 3128, 3129 } accept
+
+        # ZNC
+        # tcp dport 1337 accept
+
+        # Ident
+        # tcp dport 113 accept
+
+        # FTP & Passive FTP Ports
+        # tcp dport { 20, 21, 10090-10100 } accept
+
+        # BitTorrent
+        # tcp dport 6881-6890 accept
+
+        # OpenVPN
+        # udp dport 1194 accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        # --- Optional OpenVPN Forwarding Rules ---
+        # ct state established,related accept
+        # ip saddr 10.8.0.0/24 accept
+        # reject
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
+
+# --- Optional NAT Table for OpenVPN Masquerading / SNAT ---
+# Uncomment the entire block below if you use OpenVPN routing
+#
+# table ip nat {
+#     chain postrouting {
+#         type nat hook postrouting priority srcnat; policy accept;
+#
+#         # Standard Masquerade (replace eth0 with your actual interface name, e.g., ens3)
+#         ip saddr 10.8.0.0/24 oifname "eth0" masquerade
+#
+#         # Or Static SNAT (OpenVZ / Static Public IP)
+#         # ip saddr 10.8.0.0/24 oifname "venet0" snat to 172.93.54.35
+#     }
+# }
